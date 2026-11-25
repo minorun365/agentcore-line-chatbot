@@ -2,8 +2,8 @@
 
 ## 概要
 
-LINE Messaging API + Amazon Bedrock AgentCore で動く汎用 AI チャットボット。
-Strands Agents フレームワークでツール（ウェブ検索、AWS ドキュメント検索、RSS フィード取得）を備えた対話型アシスタント。
+LINE Messaging API と Amazon Bedrock AgentCore で動く汎用 AI チャットボットである。
+Strands Agents フレームワークを使い、ウェブ検索、AWS ドキュメント検索、RSS フィード取得のツールを備えた対話型アシスタントとして動作する。
 
 ## アーキテクチャ
 
@@ -33,22 +33,22 @@ Bedrock LLM (Claude Sonnet 4.5)
 
 ### 1. API Gateway（REST API）
 
-LINE Webhook のエントリーポイント。LINE は 3 秒以内のレスポンスを要求するため、Lambda を非同期で起動して即座に 200 を返す。
+LINE Webhook のエントリーポイントである。LINE は 3 秒以内のレスポンスを要求するため、Lambda を非同期で起動して即座に 200 を返す。
 
 - エンドポイント: `POST /webhook`
-- 統合: AWS Lambda 非同期呼び出し（`X-Amz-Invocation-Type: Event`）
-- VTL テンプレート: `$util.escapeJavaScript($input.body)` で raw body を保持（署名検証に必須）
-- x-line-signature ヘッダーも VTL で抽出して Lambda に渡す
+- 統合: `X-Amz-Invocation-Type: Event` による AWS Lambda の非同期呼び出し
+- VTL テンプレート: 署名検証に必要な raw body を `$util.escapeJavaScript($input.body)` で保持する
+- x-line-signature ヘッダーも VTL で抽出し、Lambda に渡す
 
 ### 2. Lambda（Webhook Handler + SSE Bridge）
 
-LINE と AgentCore の橋渡し役。LINE 固有の処理を担当し、Agent はLINE に依存しない設計。
+LINE と AgentCore の橋渡しをする。LINE 固有の処理を担当し、Agent が LINE に依存しない設計にしている。
 
 ファイル: `lambda/webhook.py`
 
 主な責務:
-- LINE 署名検証（WebhookParser）
-- グループチャットのメンション検出・除去
+- WebhookParser による LINE 署名検証
+- グループチャットのメンション検出と除去
 - ローディング表示の出し分け
 - AgentCore Runtime のストリーミング呼び出し
 - SSE イベントの解析と LINE Push Message への変換
@@ -59,19 +59,19 @@ LINE と AgentCore の橋渡し役。LINE 固有の処理を担当し、Agent �
 | 変数 | 用途 |
 |------|------|
 | LINE_CHANNEL_SECRET | Webhook 署名検証 |
-| LINE_CHANNEL_ACCESS_TOKEN | Push Message / Loading Animation 送信 |
+| LINE_CHANNEL_ACCESS_TOKEN | Push Message / Loading Animation の送信 |
 | AGENTCORE_RUNTIME_ARN | AgentCore Runtime の ARN |
 
 ### 3. AgentCore Runtime（Strands Agent）
 
-LINE に依存しない汎用 AI エージェント。Docker コンテナとして AgentCore 上で動作。
+LINE に依存しない汎用 AI エージェントで、Docker コンテナとして AgentCore 上で動作する。
 
 ファイル: `agent/agent.py`
 
 主な責務:
-- LLM（Bedrock）を使った対話
-- ツールの実行（ウェブ検索、AWS ドキュメント検索、RSS、時刻取得、記憶クリア）
-- セッション管理（会話履歴の保持）
+- Bedrock の LLM を使った対話
+- ウェブ検索、AWS ドキュメント検索、RSS、時刻取得、記憶クリアの各ツールの実行
+- 会話履歴を保持するセッション管理
 - SSE ストリーミングでのレスポンス返却
 
 環境変数:
@@ -79,52 +79,52 @@ LINE に依存しない汎用 AI エージェント。Docker コンテナとし�
 | 変数 | 用途 |
 |------|------|
 | TAVILY_API_KEY | Tavily Search API キー |
-| AGENT_OBSERVABILITY_ENABLED | OTEL トレース有効化 |
+| AGENT_OBSERVABILITY_ENABLED | OTEL トレースの有効化 |
 
 ### 4. IaC（AWS CDK）
 
 ファイル: `lib/agentcore-line-chatbot-stack.ts`
 
 リソース:
-- `agentcore.Runtime` - AgentCore Runtime（Docker イメージ自動ビルド）
-- `lambda.Function` - Webhook Handler（Python バンドリング）
-- `apigateway.RestApi` - REST API（VTL + 非同期統合）
-- IAM ロール・ポリシー（Bedrock モデル呼び出し、Lambda → AgentCore 呼び出し）
+- `agentcore.Runtime`: Docker イメージを自動ビルドする AgentCore Runtime
+- `lambda.Function`: Python バンドリングを行う Webhook Handler
+- `apigateway.RestApi`: VTL と非同期統合を設定した REST API
+- IAM ロール・ポリシー: Bedrock モデル呼び出しと Lambda → AgentCore 呼び出し
 
 ## 利用可能なツール
 
 | ツール | 種類 | 用途 |
 |--------|------|------|
-| current_time | Strands 組み込み | 現在の UTC 時刻取得 |
+| current_time | Strands 組み込み | 現在の UTC 時刻を取得 |
 | web_search | カスタム（urllib） | Tavily API でウェブ検索 |
-| rss | Strands 組み込み | RSS フィード取得（AWS What's New 等） |
+| rss | Strands 組み込み | AWS What's New などの RSS フィードを取得 |
 | clear_memory | カスタム | 会話の記憶・履歴をクリア |
-| search_documentation | リモート MCP | AWS 公式ドキュメント検索 |
-| read_documentation | リモート MCP | AWS ドキュメントページ読み取り |
-| recommend | リモート MCP | 関連 AWS ドキュメント推奨 |
+| search_documentation | リモート MCP | AWS 公式ドキュメントを検索 |
+| read_documentation | リモート MCP | AWS ドキュメントページを読み取り |
+| recommend | リモート MCP | 関連する AWS ドキュメントを推奨 |
 
 ## LLM モデル
 
-Claude Sonnet 4.5（`us.anthropic.claude-sonnet-4-5-20250929-v1:0`）を使用。
+Claude Sonnet 4.5（`us.anthropic.claude-sonnet-4-5-20250929-v1:0`）を使用する。
 
 ## セッション管理
 
-- `reply_to`（user_id or group_id）を `runtimeSessionId` に使用
-- 同じチャット画面なら同じ AgentCore コンテナにルーティング
-- Agent インスタンスはメモリ内で管理（TTL: 15 分）
-- コンテナ再起動で会話履歴はリセット
-- ユーザーが「記憶を消して」等と送信すると `clear_memory` ツールでセッション削除
+- `reply_to`（user_id または group_id）を `runtimeSessionId` に使用する
+- 同じチャット画面なら同じ AgentCore コンテナにルーティングする
+- Agent インスタンスはメモリ内で管理し、TTL は 15 分とする
+- コンテナが再起動すると会話履歴はリセットされる
+- ユーザーが「記憶を消して」などと送信すると、`clear_memory` ツールでセッションを削除する
 
 ## LINE 対応仕様
 
 ### 1対1チャット
-- ローディング: LINE 公式アニメーション（60 秒、メッセージ到達で自動消滅）
-- メッセージ: そのまま処理
+- ローディング: LINE 公式アニメーションを表示する（60 秒間、メッセージ到達で自動的に消える）
+- メッセージ: そのまま処理する
 
 ### グループチャット
-- ローディング: なし（通数節約のため。アニメーション API はグループ非対応）
-- メッセージ: Bot 宛メンション時のみ処理、`@Bot名` を除去してから Agent に渡す
-- 送信先: group_id / room_id 宛に Push Message
+- ローディング: なし（アニメーション API がグループ非対応であり、通数も節約するため）
+- メッセージ: Bot 宛のメンション時のみ処理し、`@Bot名` を除去してから Agent に渡す
+- 送信先: group_id または room_id 宛に Push Message を送る
 
 ### SSE → Push Message 変換
 
@@ -134,14 +134,14 @@ AgentCore Runtime の SSE ストリームを解析し、LINE Push Message に変
 |-------------|--------------|
 | contentBlockDelta (text) | テキストバッファに蓄積 |
 | contentBlockStop | `last_text_block` に保持（送信しない） |
-| contentBlockStart (toolUse) | バッファ破棄 + ツール名に応じたステータスメッセージをリアルタイム送信 |
-| [DONE] | `last_text_block`（最終ブロック）を 1 通だけ Push Message で送信 |
+| contentBlockStart (toolUse) | バッファを破棄し、ツール名に応じたステータスメッセージをリアルタイム送信 |
+| [DONE] | 最終ブロックの `last_text_block` を 1 通だけ Push Message で送信 |
 
-送信スロットリング: Push Message 間に最低 1 秒の間隔を確保（`throttled_send`）。
+送信スロットリングとして、`throttled_send` で Push Message 間に最低 1 秒の間隔を確保する。
 
-AgentCore の SSE には 2 種類のイベントがある:
-- パターン A: Bedrock Converse Stream 形式（dict）→ これを使う
-- パターン B: Strands 生イベントの Python repr（str）→ 無視する
+AgentCore の SSE には 2 種類のイベントがある。
+- パターン A: Bedrock Converse Stream 形式（dict）で、こちらを使う
+- パターン B: Strands 生イベントの Python repr（str）で、無視する
 
 ## デプロイ
 
@@ -156,7 +156,7 @@ npx cdk deploy --profile sandbox
 npx cdk deploy --hotswap --profile sandbox
 ```
 
-CDK エントリーポイント（`bin/agentcore-line-chatbot.ts`）が `.env.local` を自動読み込みするため、環境変数の手動 export は不要。
+CDK エントリーポイントの `bin/agentcore-line-chatbot.ts` が `.env.local` を自動で読み込むため、環境変数を手動で export する必要はない。
 
 ## ディレクトリ構成
 

@@ -1,6 +1,6 @@
 # AgentCore LINE Chatbot
 
-LINE で動く AI チャットボットを、AWS Bedrock AgentCore + Strands Agents でサーバーレスに構築するサンプルです。LINE にメッセージを送ると、エージェントがウェブ検索や AWS ドキュメント検索などのツールを使って回答し、ツールを実行している間はその途中経過を吹き出しで返します。
+LINE で動く AI チャットボットを、AWS Bedrock AgentCore + Strands Agents でサーバーレスに構築するサンプルです。LINE にメッセージを送ると、エージェントがウェブ検索や AWS ドキュメント検索などのツールを使って回答し、ツールの実行中は途中経過を吹き出しで返します。
 
 <img src="docs/images/sample1.jpg" width="300"> <img src="docs/images/sample2.jpg" width="300">
 
@@ -17,7 +17,7 @@ LINE で動く AI チャットボットを、AWS Bedrock AgentCore + Strands Age
 
 ## 主な機能
 
-エージェントは [Brave Search API](https://brave.com/search/api/) でのウェブ検索、AWS Knowledge MCP Server でのAWSドキュメントの検索と閲覧、AWS What's New の RSS 取得ができます。応答は SSE でストリーミングし、ツールの実行状況を LINE へ知らせたうえで、最終回答を1通にまとめて送ります。
+エージェントは [Brave Search API](https://brave.com/search/api/) によるウェブ検索、AWS Knowledge MCP Server を使った AWS ドキュメントの検索・閲覧、AWS What's New の RSS 取得ができます。応答は SSE でストリーミングし、ツールの実行状況を LINE に知らせたうえで、最終回答を1通にまとめて送ります。
 
 1対1のチャットに加え、グループではメンションされたときに応答します。会話の履歴は15分間保持され、動作は OpenTelemetry で観測できます。
 
@@ -26,10 +26,10 @@ LINE で動く AI チャットボットを、AWS Bedrock AgentCore + Strands Age
 | ツール | 説明 |
 |-------|------|
 | `web_search` | Brave Search API によるウェブ検索 |
-| `current_time` | 現在の UTC 時刻を取得 |
-| `rss` | RSS フィード取得（AWS What's New など） |
-| `clear_memory` | 会話の記憶・履歴をクリア |
-| `search_documentation` | AWS 公式ドキュメント検索（MCP Server 経由） |
+| `current_time` | 現在の UTC 時刻の取得 |
+| `rss` | RSS フィードの取得（AWS What's New など） |
+| `clear_memory` | 会話の記憶・履歴のクリア |
+| `search_documentation` | AWS 公式ドキュメントの検索（MCP Server 経由） |
 | `read_documentation` | AWS ドキュメントのページ読み取り（MCP Server 経由） |
 
 ## デプロイ手順
@@ -60,7 +60,7 @@ cp .env.example .env.local
 | `LINE_CHANNEL_SECRET` | LINE チャネルシークレット | LINE Developers コンソール |
 | `LINE_CHANNEL_ACCESS_TOKEN` | LINE アクセストークン | LINE Developers コンソール |
 
-ウェブ検索に使う Brave Search API のキーは、`.env.local` ではなく AgentCore Identity に登録します。エージェントは実行時に、ワークロード ID `agentcore-line-chatbot` の身元で、`brave` という名前の API キー資格情報プロバイダからキーを読みます。
+ウェブ検索に使う Brave Search API のキーは、`.env.local` ではなく AgentCore Identity に登録します。エージェントは実行時に、ワークロード ID `agentcore-line-chatbot` として、`brave` という名前の API キー資格情報プロバイダからキーを取得します。
 
 ```bash
 aws bedrock-agentcore-control create-api-key-credential-provider --region us-east-1 --name brave --api-key <Brave のAPIキー> --profile your-profile
@@ -94,7 +94,7 @@ npx cdk diff --profile your-profile                # 差分確認
 
 ### デプロイ後の本番検査
 
-デプロイ成功や Runtime の READY 表示だけでは、コンテナが起動できない状態や呼び出しが拒否される状態を検出できません。デプロイのたびに次を実行し、構成（READY・MMDSv2）と、エージェントが実際にウェブ検索つきで回答するところまでを確かめます。
+デプロイの成功や Runtime の READY 表示だけでは、コンテナが起動できない状態や呼び出しが拒否される状態を検出できません。デプロイのたびに以下のコマンドを実行し、READY や MMDSv2 の構成と、エージェントが実際にウェブ検索つきで回答できるところまで確認します。
 
 ```bash
 AWS_PROFILE=your-profile scripts/verify-prod.sh
@@ -102,7 +102,7 @@ AWS_PROFILE=your-profile scripts/verify-prod.sh
 
 ### 障害対応中の案内メッセージ
 
-Webhook Lambda の環境変数 `MAINTENANCE_MESSAGE` に文面を入れると、エージェントを呼ばずにその文面だけを返します（応答メッセージで返すため、月間の通数を消費しません）。空にすると通常動作に戻ります。デプロイ時に `.env.local` へ `MAINTENANCE_MESSAGE` を書いておくと、その値が設定されます。
+Webhook Lambda の環境変数 `MAINTENANCE_MESSAGE` に文面を入れると、エージェントを呼ばずにその文面だけを返します。応答メッセージで返すため、月間の通数は消費しません。空にすると通常動作に戻ります。デプロイ時に `.env.local` へ `MAINTENANCE_MESSAGE` を書いておくと、その値が設定されます。
 
 ### 依存パッケージの版
 

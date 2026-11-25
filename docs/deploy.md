@@ -1,13 +1,13 @@
 # デプロイガイド
 
-AgentCore LINE Chatbot のビルド・デプロイ・更新手順をまとめたドキュメント。
+AgentCore LINE Chatbot のビルド、デプロイ、更新の手順をまとめている。
 
 ## 前提条件
 
-- Node.js / npm がインストール済み
-- AWS CLI v2 がインストール済み
-- Docker Desktop が起動済み（AgentCore Runtime のコンテナビルドに必要）
-- `.env.local` に環境変数が設定済み
+- Node.js / npm がインストールされていること
+- AWS CLI v2 がインストールされていること
+- Docker Desktop が起動していること（AgentCore Runtime のコンテナビルドに必要）
+- `.env.local` に環境変数が設定されていること
 
 ## 1. AWS SSO ログイン
 
@@ -15,7 +15,7 @@ AgentCore LINE Chatbot のビルド・デプロイ・更新手順をまとめた
 aws sso login --profile sandbox
 ```
 
-ログイン済みか確認:
+ログインできているか確認する。
 
 ```bash
 aws sts get-caller-identity --profile sandbox
@@ -23,7 +23,7 @@ aws sts get-caller-identity --profile sandbox
 
 ## 2. 環境変数の読み込み
 
-CDK デプロイ時に `.env.local` の値を環境変数としてスタックに渡す必要がある。
+CDK でデプロイするとき、`.env.local` の値を環境変数としてスタックに渡す必要がある。
 
 ```bash
 set -a && source .env.local && set +a
@@ -33,7 +33,7 @@ set -a && source .env.local && set +a
 
 ### フルデプロイ（全リソース）
 
-Lambda、API Gateway、AgentCore Runtime すべてを更新する。初回デプロイや CDK スタック定義を変更した場合はこちら。
+Lambda、API Gateway、AgentCore Runtime のすべてを更新する。初回デプロイや CDK スタック定義を変更したときは、こちらを使う。
 
 ```bash
 npx cdk deploy --profile sandbox
@@ -41,7 +41,7 @@ npx cdk deploy --profile sandbox
 
 ### Hotswap デプロイ（高速）
 
-AgentCore Runtime のコンテナ（`agent/` 配下）や Lambda コード（`lambda/` 配下）のみを変更した場合に使える高速デプロイ。CloudFormation スタック更新をスキップする。
+`agent/` 配下の AgentCore Runtime コンテナや、`lambda/` 配下の Lambda コードだけを変更した場合に高速デプロイできる。CloudFormation スタックの更新をスキップする。
 
 ```bash
 npx cdk deploy --hotswap --profile sandbox
@@ -51,16 +51,16 @@ npx cdk deploy --hotswap --profile sandbox
 
 ### なぜ必要か
 
-CDK デプロイで AgentCore Runtime を更新しても、**既存の実行中コンテナは古いコード・環境変数のまま動き続ける**。新しい設定が反映されるのは、新規に起動されるコンテナのみ。
+CDK でデプロイして AgentCore Runtime を更新しても、**すでに起動しているコンテナは古いコードや環境変数のまま動き続ける**。新しい設定が反映されるのは、新しく起動するコンテナだけである。
 
-AgentCore Runtime はセッション ID ごとにコンテナをルーティングするため、同じセッション ID で呼び出し続けると古いコンテナが使われ続ける。
+AgentCore Runtime はセッション ID ごとにコンテナをルーティングするため、同じセッション ID で呼び出し続けると古いコンテナがそのまま使われる。
 
 - デフォルトのアイドルタイムアウト: 900 秒（15 分）
 - デフォルトの最大ライフタイム: 28800 秒（8 時間）
 
 ### 対処法: セッションを停止する
 
-`stop-runtime-session` コマンドで既存セッションを停止すると、次回呼び出し時に新しいコンテナが起動し、最新のコード・環境変数が反映される。
+`stop-runtime-session` コマンドで既存のセッションを停止しておくと、次に呼び出したときに新しいコンテナが起動し、最新のコードと環境変数が反映される。
 
 ```bash
 aws bedrock-agentcore stop-runtime-session \
@@ -73,9 +73,9 @@ aws bedrock-agentcore stop-runtime-session \
 
 #### セッション ID の確認方法
 
-このアプリでは LINE の `user_id`（1 対 1 チャット）または `group_id`（グループチャット）をセッション ID として使用している（`lambda/webhook.py` の `session_id = reply_to` 部分）。
+このアプリでは、1 対 1 チャットなら LINE の `user_id`、グループチャットなら `group_id` をセッション ID として使っている。該当箇所は `lambda/webhook.py` の `session_id = reply_to` である。
 
-CloudWatch Logs の Lambda ログから確認できる:
+CloudWatch Logs の Lambda ログから確認できる。
 
 ```bash
 # Lambda のログから直近のセッションIDを確認
@@ -91,14 +91,14 @@ aws logs filter-log-events \
 
 #### 注意事項
 
-- セッション停止後は**会話履歴（エージェント内のメモリ）もリセットされる**
-- 最大 15 分アイドル状態が続けばコンテナは自動終了するので、急がなければ待つだけでも OK
+- セッションを停止すると、**会話履歴（エージェント内のメモリ）もリセットされる**
+- アイドル状態が最大 15 分続けばコンテナは自動で終了するため、急がなければそのまま待ってもよい
 
 ## 5. デプロイの確認
 
 ### Webhook URL の確認
 
-デプロイ完了時にコンソールに出力される。LINE Developers コンソールの Webhook URL と一致しているか確認する。
+デプロイが完了すると、Webhook URL がコンソールに出力される。LINE Developers コンソールの Webhook URL と一致しているか確認する。
 
 ```
 AgentcoreLineChatbotStack.WebhookUrl = https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com/prod/webhook
@@ -110,7 +110,7 @@ LINE アプリからボットにメッセージを送り、応答が返ること
 
 ## よくあるデプロイ手順（まとめ）
 
-エージェントのコード（`agent/` 配下）を更新して反映させる一連の手順:
+`agent/` 配下のエージェントのコードを更新して反映させるときは、次の順で実行する。
 
 ```bash
 # 1. SSO ログイン（未ログインの場合）
