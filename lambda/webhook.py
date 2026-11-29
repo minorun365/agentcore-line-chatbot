@@ -25,6 +25,10 @@ LINE_CHANNEL_ACCESS_TOKEN = os.environ["LINE_CHANNEL_ACCESS_TOKEN"]
 AGENTCORE_RUNTIME_ARN = os.environ["AGENTCORE_RUNTIME_ARN"]
 # 障害対応中に入れる。値があればエージェントを呼ばず、この文面だけを返す（空なら通常動作）
 MAINTENANCE_MESSAGE = os.environ.get("MAINTENANCE_MESSAGE", "").strip()
+# エージェントの中身の印。CDK がエージェントのフォルダから作る。会話IDに混ぜて、デプロイのたびに新しい実行環境へ切り替える
+AGENT_BUILD = os.environ.get("AGENT_BUILD", "")
+# 応答メッセージ（通数に数えない）で返せる時間の目安。応答トークンは受信から約1分で切れるので、余裕を見て50秒にする
+REPLY_WINDOW_MS = 50_000
 
 parser = WebhookParser(LINE_CHANNEL_SECRET)
 line_config = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
@@ -68,24 +72,34 @@ def send_push_message(reply_to: str, text: str) -> None:
         )
 
 
-def send_maintenance_reply(reply_token: str | None, reply_to: str) -> None:
-    """障害対応中の案内を返す。応答メッセージ（通数にカウントされない）で送り、失敗したらPush"""
-    if reply_token:
+def send_reply_or_push(
+    reply_token: str | None, received_ms: int | None, reply_to: str, text: str
+) -> None:
+    """応答メッセージ（通数にカウントされない）で返し、間に合わないか失敗したらPushで送る。
+
+    応答トークンは1回しか使えず、受信から約1分で切れる。received_ms（LINE が付けた受信時刻）から
+    REPLY_WINDOW_MS を過ぎていたら、最初から Push にする。received_ms が無いときは応答メッセージを試す。"""
+    if not text.strip():
+        return
+    in_time = received_ms is None or time.time() * 1000 - received_ms < REPLY_WINDOW_MS
+    if reply_token and in_time:
         try:
             with ApiClient(line_config) as api_client:
                 MessagingApi(api_client).reply_message(
                     ReplyMessageRequest(
                         reply_token=reply_token,
-                        messages=[TextMessage(text=MAINTENANCE_MESSAGE)],
+                        messages=[TextMessage(text=text.strip())],
                     )
                 )
             return
         except Exception as e:
-            logger.warning(f"Maintenance reply failed, falling back to push: {e}")
-    send_push_message(reply_to, MAINTENANCE_MESSAGE)
+            logger.warning(f"Reply failed, falling back to push: {e}")
+    send_push_message(reply_to, text)
 
 
-def process_sse_stream(reply_to: str, response) -> None:
+def process_sse_stream(
+    reply_to: str, response, reply_token: str | None = None, received_ms: int | None = None
+) -> None:
     """AgentCore RuntimeのSSEストリームを読み取り、LINE Push Messageに変換して送信する
 
     AgentCore Runtimeは2種類のSSEイベントを返す:
@@ -95,7 +109,8 @@ def process_sse_stream(reply_to: str, response) -> None:
       例: "{'data': 'こ', 'agent': <Agent object>...}"
 
     LINE月間メッセージ上限を節約するため、テキストは最終ブロックのみ送信する。
-    ツール実行ステータスだけリアルタイムで通知する。
+    ツール実行ステータスだけリアルタイムで通知する。最終ブロックは、受信から50秒以内なら
+    応答メッセージ（通数にカウントされない）で返す。
     """
     text_buffer = ""
     last_text_block = ""
@@ -116,7 +131,6 @@ def process_sse_stream(reply_to: str, response) -> None:
             if not line:
                 continue
             line_str = line.decode("utf-8")
-            logger.info(f"SSE line: {line_str[:200]}")
 
             if not line_str.startswith("data: "):
                 continue
@@ -175,14 +189,14 @@ def process_sse_stream(reply_to: str, response) -> None:
 
     except Exception as e:
         logger.error(f"Error processing SSE stream: {e}")
-        send_push_message(reply_to, "エラーが発生しました。もう一度お試しください。")
+        send_reply_or_push(reply_token, received_ms, reply_to, "エラーが発生しました。もう一度お試しください。")
         return
     finally:
         response["response"].close()
 
     # 最終テキストブロックのみ送信（5000文字上限）
     if last_text_block:
-        send_push_message(reply_to, last_text_block[:5000])
+        send_reply_or_push(reply_token, received_ms, reply_to, last_text_block[:5000])
 
 
 def _is_bot_mentioned(message: TextMessageContent) -> bool:
@@ -212,7 +226,7 @@ def _strip_bot_mention(message: TextMessageContent) -> str:
 
 def handler(event, context):
     """Lambda handler - API Gatewayから非同期で呼び出される"""
-    logger.info(f"Received event: {json.dumps(event)}")
+    # 会話の本文はログに残さない（受信の件数と種類だけを出す）
 
     body_str = event.get("body", "")
     signature = event.get("signature", "")
@@ -250,13 +264,13 @@ def handler(event, context):
 
         # メッセージテキストからBot宛メンション文字列を除去
         user_message = _strip_bot_mention(message) if is_group_chat else message.text
-        logger.info(f"User {source.user_id} (reply_to={reply_to}): {user_message}")
+        logger.info(f"Message received (chat_type={source.type}, length={len(user_message)})")
 
         if not user_message:
             continue
 
         if MAINTENANCE_MESSAGE:
-            send_maintenance_reply(line_event.reply_token, reply_to)
+            send_reply_or_push(line_event.reply_token, None, reply_to, MAINTENANCE_MESSAGE)
             continue
 
         # ローディング表示（1対1チャットのみ、通数節約のためテキスト送信はしない）
@@ -264,8 +278,10 @@ def handler(event, context):
             show_loading(source.user_id)
 
         # AgentCore Runtime をストリーミングで呼び出し
-        # reply_toをセッションIDに使用: 同じチャット画面なら同じコンテナにルーティング
-        session_id = reply_to
+        # reply_toをセッションIDに使用: 同じチャット画面なら同じコンテナにルーティング。
+        # AgentCore Runtime は同じセッションIDを、使われない時間が15分続くまで同じ実行環境へ届け続ける。
+        # デプロイ後も古いコードの実行環境が答え続けないよう、エージェントの中身の印を混ぜる
+        session_id = f"{reply_to}-{AGENT_BUILD}" if AGENT_BUILD else reply_to
         payload = json.dumps({"prompt": user_message, "session_id": session_id})
 
         try:
@@ -275,9 +291,12 @@ def handler(event, context):
                 payload=payload.encode("utf-8"),
                 qualifier="DEFAULT",
             )
-            process_sse_stream(reply_to, response)
+            process_sse_stream(reply_to, response, line_event.reply_token, line_event.timestamp)
         except Exception as e:
             logger.error(f"AgentCore invocation failed: {e}")
-            send_push_message(reply_to, "エラーが発生しました。もう一度お試しください。")
+            send_reply_or_push(
+                line_event.reply_token, line_event.timestamp, reply_to,
+                "エラーが発生しました。もう一度お試しください。",
+            )
 
     return {"statusCode": 200, "body": "OK"}

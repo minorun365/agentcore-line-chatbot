@@ -13,11 +13,13 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
     // ========================================
     // AgentCore Runtime
     // ========================================
+    // エージェントのフォルダの中身から作る印。Lambda が会話IDに混ぜ、デプロイのたびに新しい実行環境へ切り替える
+    const agentDir = path.join(__dirname, "../agent");
+    const agentBuild = cdk.FileSystem.fingerprint(agentDir).slice(0, 12);
+
     const runtime = new agentcore.Runtime(this, "ChatbotAgentRuntime", {
       runtimeName: "agentcore_line_chatbot",
-      agentRuntimeArtifact: agentcore.AgentRuntimeArtifact.fromAsset(
-        path.join(__dirname, "../agent")
-      ),
+      agentRuntimeArtifact: agentcore.AgentRuntimeArtifact.fromAsset(agentDir),
       networkConfiguration:
         agentcore.RuntimeNetworkConfiguration.usingPublicNetwork(),
       environmentVariables: {
@@ -25,6 +27,8 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
         OTEL_PYTHON_DISTRO: "aws_distro",
         OTEL_PYTHON_CONFIGURATOR: "aws_configurator",
         OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf",
+        // Strands の計測は既定で会話の入出力と道具の結果をログとトレースへ書く。空の値で全部を伏せる
+        OTEL_SEMCONV_STABILITY_OPT_IN: "gen_ai_unredacted_attributes=",
         // Brave のキーを保管庫から読むためのワークロード ID（README の手順で作る）
         BRAVE_WORKLOAD: "agentcore-line-chatbot",
       },
@@ -89,6 +93,7 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
         AGENTCORE_RUNTIME_ARN: runtime.agentRuntimeArn,
         // 障害対応中の案内文。入れるとエージェントを呼ばずにこの文面だけを返す
         MAINTENANCE_MESSAGE: process.env.MAINTENANCE_MESSAGE || "",
+        AGENT_BUILD: agentBuild,
       },
     });
 
