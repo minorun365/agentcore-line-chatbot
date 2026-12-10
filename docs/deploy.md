@@ -43,52 +43,11 @@ npx cdk deploy --profile sandbox
 AWS_PROFILE=sandbox scripts/verify-prod.sh
 ```
 
-## 4. 起動中のセッションの強制更新
+## 4. 起動中のセッションの切り替え
 
-### なぜ必要か
+AgentCore Runtime は同じセッション ID を、使われない時間が15分続くまで同じ実行環境へ届け続ける。そのままだと、デプロイしたあとも古いコードと環境変数の実行環境が答え続ける。
 
-CDK でデプロイして AgentCore Runtime を更新しても、**すでに起動しているセッションは古いコードや環境変数のまま動き続ける**。新しい設定が反映されるのは、新しく起動するセッションだけである。
-
-AgentCore Runtime はセッション ID ごとにコンテナをルーティングするため、同じセッション ID で呼び出し続けると古い実行環境がそのまま使われる。
-
-- デフォルトのアイドルタイムアウト: 900 秒（15 分）
-- デフォルトの最大ライフタイム: 28800 秒（8 時間）
-
-### 対処法: セッションを停止する
-
-`stop-runtime-session` コマンドで既存のセッションを停止しておくと、次に呼び出したときに新しい実行環境が起動し、最新のコードと環境変数が反映される。
-
-```bash
-aws bedrock-agentcore stop-runtime-session \
-  --runtime-session-id "セッションID" \
-  --agent-runtime-arn "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/agentcore_line_chatbot_zip-XXXXXXXXXX" \
-  --qualifier DEFAULT \
-  --region us-east-1 \
-  --profile sandbox
-```
-
-#### セッション ID の確認方法
-
-このアプリでは、1 対 1 チャットなら LINE の `user_id`、グループチャットなら `group_id` をセッション ID として使っている。該当箇所は `lambda/webhook.py` の `session_id = reply_to` である。
-
-CloudWatch Logs の Lambda ログから確認できる。
-
-```bash
-# Lambda のログから直近のセッションIDを確認
-aws logs filter-log-events \
-  --log-group-name "/aws/lambda/AgentcoreLineChatbotStack-WebhookFunction*" \
-  --filter-pattern "reply_to=" \
-  --start-time $(date -v-1H +%s000) \
-  --region us-east-1 \
-  --profile sandbox \
-  --query 'events[].message' \
-  --output text
-```
-
-#### 注意事項
-
-- セッションを停止すると、**会話履歴（エージェント内のメモリ）もリセットされる**
-- アイドル状態が最大 15 分続けば実行環境は自動で終了するため、急がなければそのまま待ってもよい
+このアプリは、エージェントのフォルダの中身から作った印（`AGENT_BUILD`）をセッション ID に混ぜている。エージェントを変えてデプロイすると印が変わり、次の発言から新しい実行環境で答えるので、セッションを止める操作は要らない。代わりに、デプロイ前の会話の履歴は引き継がれない。
 
 ## 5. デプロイの確認
 
@@ -119,13 +78,5 @@ set -a && source .env.local && set +a
 npx cdk deploy --profile sandbox
 AWS_PROFILE=sandbox scripts/verify-prod.sh
 
-# 4. 既存コンテナセッションを停止（即時反映したい場合）
-aws bedrock-agentcore stop-runtime-session \
-  --runtime-session-id "セッションID" \
-  --agent-runtime-arn "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/agentcore_line_chatbot_zip-XXXXXXXXXX" \
-  --qualifier DEFAULT \
-  --region us-east-1 \
-  --profile sandbox
-
-# 5. LINE でメッセージを送って動作確認
+# 4. LINE でメッセージを送って動作確認
 ```

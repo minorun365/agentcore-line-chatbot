@@ -47,15 +47,19 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
     // ========================================
     // AgentCore Runtime
     // ========================================
+    // エージェントのフォルダの中身から作る印。Lambda が会話IDに混ぜ、デプロイのたびに新しい実行環境へ切り替える
+    const agentDir = path.join(__dirname, "../agent");
+    const agentBuild = cdk.FileSystem.fingerprint(agentDir, { exclude: ["__pycache__"] }).slice(0, 12);
+
     const runtime = new agentcore.Runtime(this, "ChatbotAgentRuntime", {
       // 2026-12 にコンテナから zip へ載せ替えた。載せ方は同じ Runtime のまま変えられないため、名前を変えて作り直した
       runtimeName: "agentcore_line_chatbot_zip",
       // コンテナではなくコードの zip で載せる（ECR とイメージのビルドが要らない）
       agentRuntimeArtifact: agentcore.AgentRuntimeArtifact.fromCodeAsset({
-        path: path.join(__dirname, "../agent"),
+        path: agentDir,
         runtime: agentcore.AgentCoreRuntime.PYTHON_3_13,
         entrypoint: ["opentelemetry-instrument", "agent.py"],
-        bundling: uvBundling(path.join(__dirname, "../agent")),
+        bundling: uvBundling(agentDir),
       }),
       networkConfiguration:
         agentcore.RuntimeNetworkConfiguration.usingPublicNetwork(),
@@ -127,6 +131,7 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
         AGENTCORE_RUNTIME_ARN: runtime.agentRuntimeArn,
         // 障害対応中の案内文。入れるとエージェントを呼ばずにこの文面だけを返す
         MAINTENANCE_MESSAGE: process.env.MAINTENANCE_MESSAGE || "",
+        AGENT_BUILD: agentBuild,
       },
     });
 
