@@ -1,24 +1,22 @@
 {
   "name": "agentcore-line-chatbot",
-  "version": "0.1.0",
-  "bin": {
-    "agentcore-line-chatbot": "bin/agentcore-line-chatbot.js"
-  },
+  "private": true,
+  "type": "module",
   "scripts": {
-    "build": "tsc",
-    "cdk": "cdk"
-  },
-  "dependencies": {
-    "aws-cdk-lib": "^2.237.0",
-    "constructs": "^10.0.0",
-    "@aws-cdk/aws-bedrock-agentcore-alpha": "^2.237.0-alpha.0",
-    "dotenv": "^16.0.0",
-    "source-map-support": "^0.5.21"
+    "build:agent": "bash infra/scripts/build-agent.sh",
+    "infra:synth": "cdkd synth",
+    "infra:diff": "cdkd diff",
+    "infra:deploy": "npm run build:agent && cdkd deploy --full-wait",
+    "infra:bootstrap": "cdkd bootstrap --region ap-northeast-1",
+    "typecheck": "tsc --noEmit",
+    "test": "uv run -q --no-project --with boto3 --with 'strands-agents[anthropic]==1.62.0' --with bedrock-agentcore==1.25.0 python -m unittest discover -s tests"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "typescript": "~5.7.0",
-    "ts-node": "^10.9.0",
-    "aws-cdk": "^2.237.0"
+    "@go-to-k/cdkd": "0.302.4",
+    "@types/node": "^24.10.9",
+    "aws-cdk-lib": "2.274.0",
+    "constructs": "^10.4.5",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
   }
 }

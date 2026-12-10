@@ -1,16 +1,10 @@
-# CDK
-cdk.out/
-dist/
-
-# Node
 node_modules/
-
-# Environment variables
-.env.local
-
-# OS
+cdk.out/
+build/
+.env
+.env.*
+!.env.example
+*.log
 .DS_Store
-
-# IDE
-.vscode/
-.idea/
+tmp/
+__pycache__/
