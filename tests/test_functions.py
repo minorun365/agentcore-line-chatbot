@@ -238,7 +238,7 @@ class MemoryTextTest(unittest.TestCase):
 
     def test_secrets_are_never_stored(self):
         self.assertIsNone(shared.memory_text("マイナンバーの暗証番号は 1234"))
-        self.assertIsNone(shared.memory_text("Password: abcd"))
+        self.assertIsNone(shared.memory_text("Wi-Fi の PASSWORD を変えた"))
 
     def test_urls_contacts_and_codes_are_masked(self):
         text = shared.memory_text("これ https://example.com/a?b=1 と a.b@example.com と 090-1234-5678 と ABCD-123456-EFGH")
