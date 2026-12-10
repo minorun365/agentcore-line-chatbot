@@ -12,31 +12,34 @@ LINE で動く AI チャットボットを、AWS Bedrock AgentCore + Strands Age
 |---------|------|
 | IaC | AWS CDK (TypeScript) + AgentCore L2 コンストラクト |
 | Webhook | API Gateway (REST) + Lambda (Python 3.13 / ARM64) |
-| Agent | Strands Agents on Bedrock AgentCore Runtime |
-| LLM | Claude Sonnet 4.5 on Amazon Bedrock |
+| Agent | Strands Agents on Bedrock AgentCore Runtime（コードの zip で配置） |
+| LLM | Claude Sonnet 5.5 on Amazon Bedrock（`global.` の推論プロファイル） |
 
 ## 主な機能
 
-エージェントは [Brave Search API](https://brave.com/search/api/) によるウェブ検索、AWS Knowledge MCP Server を使った AWS ドキュメントの検索・閲覧、AWS What's New の RSS 取得ができます。応答は SSE でストリーミングし、ツールの実行状況を LINE に知らせたうえで、最終回答を1通にまとめて送ります。
+エージェントは [Brave Search API](https://brave.com/search/api/) によるウェブ検索、AWS Knowledge MCP Server を使った AWS ドキュメントの検索・閲覧、AWS What's New の最新アップデートの取得ができます。応答は SSE でストリーミングし、ツールの実行状況を LINE に知らせたうえで、最終回答を1通にまとめて送ります。
 
-1対1のチャットに加え、グループではメンションされたときに応答します。会話の履歴は15分間保持され、動作は OpenTelemetry で観測できます。
+1対1のチャットに加え、グループではメンションされたときに応答します。会話の履歴は15分間保持され、指示文・ツール定義・履歴はプロンプトキャッシュで再利用します。動作は OpenTelemetry で観測でき、会話の本文はトレースとログに残しません。ログの保持期間は1か月です。
 
 ### エージェントのツール一覧
 
 | ツール | 説明 |
 |-------|------|
 | `web_search` | Brave Search API によるウェブ検索 |
-| `current_time` | 現在の UTC 時刻の取得 |
-| `rss` | RSS フィードの取得（AWS What's New など） |
+| `aws_whats_new` | AWS What's New の最新アップデートの取得 |
 | `clear_memory` | 会話の記憶・履歴のクリア |
-| `search_documentation` | AWS 公式ドキュメントの検索（MCP Server 経由） |
-| `read_documentation` | AWS ドキュメントのページ読み取り（MCP Server 経由） |
+| `aws___search_documentation` | AWS 公式ドキュメントの検索（MCP Server 経由） |
+| `aws___read_documentation` | AWS ドキュメントのページ読み取り（MCP Server 経由） |
+| `aws___get_regional_availability` | AWS サービスのリージョン対応状況の確認（MCP Server 経由） |
+
+現在の日時はツールではなく、ユーザーの発言ごとに日本時間を添えて渡します。
 
 ## デプロイ手順
 
 ### 前提条件
 
-- AWS CLI（SSO 設定済み）、Node.js 18+、Docker
+- AWS CLI（SSO 設定済み）、Node.js 18+、[uv](https://docs.astral.sh/uv/)
+- エージェントと Lambda の依存は、`cdk deploy` のときに uv が arm64 Linux 向けにまとめるので Docker は要りません
 - LINE Developers の Messaging API チャネル
 
 ### 1. クローン & インストール
@@ -86,15 +89,13 @@ npx cdk deploy --profile your-profile
 ### 運用コマンド
 
 ```bash
-npx cdk deploy --profile your-profile             # フルデプロイ
-set -a && source .env.local && set +a
-npx cdk deploy --hotswap --profile your-profile    # エージェントのみ高速デプロイ
+npx cdk deploy --profile your-profile             # デプロイ（.env.local は自動で読み込む）
 npx cdk diff --profile your-profile                # 差分確認
 ```
 
 ### デプロイ後の本番検査
 
-デプロイの成功や Runtime の READY 表示だけでは、コンテナが起動できない状態や呼び出しが拒否される状態を検出できません。デプロイのたびに以下のコマンドを実行し、READY や MMDSv2 の構成と、エージェントが実際にウェブ検索つきで回答できるところまで確認します。
+デプロイの成功や Runtime の READY 表示だけでは、エージェントが起動できない状態や呼び出しが拒否される状態を検出できません。デプロイのたびに以下のコマンドを実行し、READY や MMDSv2 の構成と、エージェントが実際にウェブ検索つきで回答できるところまで確認します。
 
 ```bash
 AWS_PROFILE=your-profile scripts/verify-prod.sh

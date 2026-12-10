@@ -6,7 +6,7 @@ AgentCore LINE Chatbot のビルド、デプロイ、更新の手順をまとめ
 
 - Node.js / npm がインストールされていること
 - AWS CLI v2 がインストールされていること
-- Docker Desktop が起動していること（AgentCore Runtime のコンテナビルドに必要）
+- uv がインストールされていること（エージェントと Lambda の依存を arm64 Linux 向けにまとめるのに使う。Docker は不要）
 - `.env.local` に環境変数が設定されていること
 
 ## 1. AWS SSO ログイン
@@ -31,41 +31,37 @@ set -a && source .env.local && set +a
 
 ## 3. デプロイ
 
-### フルデプロイ（全リソース）
-
-Lambda、API Gateway、AgentCore Runtime のすべてを更新する。初回デプロイや CDK スタック定義を変更したときは、こちらを使う。
+Lambda、API Gateway、AgentCore Runtime のすべてを更新する。エージェントはコンテナではなくコードの zip で載せているので、イメージのビルドを待たずに済む。
 
 ```bash
 npx cdk deploy --profile sandbox
 ```
 
-### Hotswap デプロイ（高速）
-
-`agent/` 配下の AgentCore Runtime コンテナや、`lambda/` 配下の Lambda コードだけを変更した場合に高速デプロイできる。CloudFormation スタックの更新をスキップする。
+デプロイのあとは必ず本番検査を通す。
 
 ```bash
-npx cdk deploy --hotswap --profile sandbox
+AWS_PROFILE=sandbox scripts/verify-prod.sh
 ```
 
-## 4. AgentCore コンテナの強制更新
+## 4. 起動中のセッションの強制更新
 
 ### なぜ必要か
 
-CDK でデプロイして AgentCore Runtime を更新しても、**すでに起動しているコンテナは古いコードや環境変数のまま動き続ける**。新しい設定が反映されるのは、新しく起動するコンテナだけである。
+CDK でデプロイして AgentCore Runtime を更新しても、**すでに起動しているセッションは古いコードや環境変数のまま動き続ける**。新しい設定が反映されるのは、新しく起動するセッションだけである。
 
-AgentCore Runtime はセッション ID ごとにコンテナをルーティングするため、同じセッション ID で呼び出し続けると古いコンテナがそのまま使われる。
+AgentCore Runtime はセッション ID ごとにコンテナをルーティングするため、同じセッション ID で呼び出し続けると古い実行環境がそのまま使われる。
 
 - デフォルトのアイドルタイムアウト: 900 秒（15 分）
 - デフォルトの最大ライフタイム: 28800 秒（8 時間）
 
 ### 対処法: セッションを停止する
 
-`stop-runtime-session` コマンドで既存のセッションを停止しておくと、次に呼び出したときに新しいコンテナが起動し、最新のコードと環境変数が反映される。
+`stop-runtime-session` コマンドで既存のセッションを停止しておくと、次に呼び出したときに新しい実行環境が起動し、最新のコードと環境変数が反映される。
 
 ```bash
 aws bedrock-agentcore stop-runtime-session \
   --runtime-session-id "セッションID" \
-  --agent-runtime-arn "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/agentcore_line_chatbot" \
+  --agent-runtime-arn "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/agentcore_line_chatbot_zip-XXXXXXXXXX" \
   --qualifier DEFAULT \
   --region us-east-1 \
   --profile sandbox
@@ -92,7 +88,7 @@ aws logs filter-log-events \
 #### 注意事項
 
 - セッションを停止すると、**会話履歴（エージェント内のメモリ）もリセットされる**
-- アイドル状態が最大 15 分続けばコンテナは自動で終了するため、急がなければそのまま待ってもよい
+- アイドル状態が最大 15 分続けば実行環境は自動で終了するため、急がなければそのまま待ってもよい
 
 ## 5. デプロイの確認
 
@@ -120,12 +116,13 @@ aws sso login --profile sandbox
 set -a && source .env.local && set +a
 
 # 3. デプロイ
-npx cdk deploy --hotswap --profile sandbox
+npx cdk deploy --profile sandbox
+AWS_PROFILE=sandbox scripts/verify-prod.sh
 
 # 4. 既存コンテナセッションを停止（即時反映したい場合）
 aws bedrock-agentcore stop-runtime-session \
   --runtime-session-id "セッションID" \
-  --agent-runtime-arn "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/agentcore_line_chatbot" \
+  --agent-runtime-arn "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/agentcore_line_chatbot_zip-XXXXXXXXXX" \
   --qualifier DEFAULT \
   --region us-east-1 \
   --profile sandbox

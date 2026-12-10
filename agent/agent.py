@@ -1,18 +1,27 @@
+import html
 import logging
+import os
+import re
+import urllib.request
+from datetime import datetime, timedelta, timezone
 
+import feedparser
 from bedrock_agentcore import BedrockAgentCoreApp
 from mcp.client.streamable_http import streamablehttp_client
 from strands import Agent, tool
-from strands.models import BedrockModel
+from strands.models import BedrockModel, CacheConfig
 from strands.tools.mcp import MCPClient
-from strands_tools import current_time, rss
 
 import brave
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-MODEL_ID = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+# global. の推論プロファイルは、空いているリージョンへ振り分けられるので混雑で止まりにくい。値は CDK の環境変数で渡す
+MODEL_ID = os.environ.get("MODEL_ID", "global.anthropic.claude-sonnet-5-5")
+MAX_TOKENS = 4000
+JST = timezone(timedelta(hours=9))
+AWS_WHATS_NEW_FEED = "https://aws.amazon.com/about-aws/whats-new/recent/feed/"
 
 # 現在処理中のセッションID（ツールからセッション操作するために使用）
 _current_session_id: str | None = None
@@ -35,7 +44,7 @@ def clear_memory() -> str:
 @tool
 def web_search(query: str) -> str:
     """一般的なウェブ検索を行います。ニュース、技術情報、一般知識の検索に使います。
-    注意: AWSの最新アップデートやWhat's Newについてはこのツールではなく、必ずrssツールを使ってください。
+    注意: AWSの最新アップデートやWhat's Newについてはこのツールではなく、必ずaws_whats_newツールを使ってください。
 
     Args:
         query: 検索クエリ（日本語または英語）
@@ -58,23 +67,56 @@ def web_search(query: str) -> str:
     return "\n\n".join(parts) if parts else "検索結果が見つかりませんでした。"
 
 
+@tool
+def aws_whats_new(count: int = 10) -> str:
+    """AWSの最新アップデート（What's New）を新しい順に取得します。AWSの新機能・新サービス・最近の発表を聞かれたときに使います。
+
+    Args:
+        count: 取得する件数（1〜30）
+
+    Returns:
+        発表日・タイトル・URL・概要の一覧
+    """
+    try:
+        with urllib.request.urlopen(AWS_WHATS_NEW_FEED, timeout=15) as res:
+            feed = feedparser.parse(res.read())
+    except Exception as e:
+        logger.error(f"AWS What's New failed: {e}")
+        return "AWSの最新アップデートを取得できませんでした。時間をおいて試すよう伝えてください。"
+    lines = []
+    for entry in feed.entries[: max(1, min(count, 30))]:
+        published = entry.get("published_parsed")
+        date = datetime(*published[:6], tzinfo=timezone.utc).astimezone(JST).strftime("%Y-%m-%d") if published else ""
+        summary = re.sub(r"<[^>]+>|\s+", " ", html.unescape(entry.get("summary", ""))).strip()[:300]
+        lines.append(f"■ {date} {entry.get('title', '')}\n{entry.get('link', '')}\n{summary}")
+    return "\n\n".join(lines) if lines else "アップデートが見つかりませんでした。"
+
+
+def _now_context() -> str:
+    """ユーザーの発言ごとに今の日時を添える。Agent は15分使い回すので、指示文に書くと時刻が古くなる。
+    Strands の ContextInjector は BedrockModel だと最新のメッセージにしか添えず、ツールを呼んだあとの回答で時刻が消えるため、発言の頭に付ける"""
+    now = datetime.now(JST)
+    return f"<now>現在の日時（日本時間）: {now:%Y-%m-%d %H:%M}（{'月火水木金土日'[now.weekday()]}曜日）</now>"
+
+
 SYSTEM_PROMPT = """あなたはLINEで動くアシスタント「みのるんAI」です。
 ユーザーからの質問や依頼に応じて、ツールを活用しながら柔軟に対応します。
-Claude Sonnet 4.5という最先端のLLMで駆動しています。みのるんというエンジニアが開発しています。
+Claude Sonnet 5.5という最先端のLLMで駆動しています。みのるんというエンジニアが開発しています。
 
 ## 利用可能なツール
 - web_search: ウェブ検索で最新情報を取得（ニュース、技術情報、一般知識など）
-- search_documentation: AWSの公式ドキュメントを検索
-- read_documentation: AWSドキュメントのページを読み取り
-- rss: RSSフィードを取得（AWSの最新アップデート確認に使用。action="fetch", url="https://aws.amazon.com/jp/about-aws/whats-new/recent/feed/" で呼び出す）
-- current_time: 現在のUTC時刻を取得（JST = UTC+9 に変換して使用）
+- aws___search_documentation: AWSの公式ドキュメントを検索
+- aws___read_documentation: AWSドキュメントのページを読み取り
+- aws___get_regional_availability: AWSサービスや機能のリージョンごとの提供状況を確認
+- aws_whats_new: AWSの最新アップデート（What's New）を取得
 - clear_memory: 会話の記憶・履歴をクリア
 
 ## 対応方針
-- AWSの最新アップデート、What's New、新機能について聞かれたら → rss ツールを使う
-- AWSサービスについての質問 → search_documentation + read_documentation で対応
+- AWSの最新アップデート、What's New、新機能について聞かれたら → aws_whats_new ツールを使う
+- AWSサービスについての質問 → aws___search_documentation + aws___read_documentation で対応
+- 「東京リージョンで使える？」のような提供リージョンの質問 → aws___get_regional_availability で対応
 - 最新のニュースや調べ物 → web_search で対応
-- 日時や相対日付（"最新"なども）に関する質問 → current_time で現在時刻を確認
+- 日時や相対日付（"今日""最新"など）は、ユーザーの発言に添えられた <now> の日本時間を基準にする
 - 一般的な質問や雑談 → 自分の知識で対応（必要に応じてweb_searchも活用）
 - 複数のツールを組み合わせて回答してもOK
 - 「記憶を消して」「忘れて」「リセット」「履歴クリア」など会話履歴の削除を求められたら → clear_memory を使う
@@ -92,7 +134,7 @@ Claude Sonnet 4.5という最先端のLLMで駆動しています。みのるん
 ## 注意
 - ウェブ検索結果を使う場合、情報の要点を伝え、参考にしたページのURLを末尾に1つ添える（リンク記法にせずURLをそのまま書く）
 - このチャットは会話履歴を保持しています。前の会話の文脈を踏まえて自然に応答してください
-- current_time はUTCを返すので、必ずJST（+9時間）に変換すること
+- aws_whats_new の結果は英語なので、日本語で要約して伝えること
 """
 
 app = BedrockAgentCoreApp()
@@ -114,9 +156,12 @@ def _get_or_create_agent(session_id: str | None) -> Agent:
         return _agent_sessions[session_id]
 
     agent = Agent(
-        model=BedrockModel(model_id=MODEL_ID),
+        # 指示文・ツール定義・会話履歴をキャッシュし、2回目以降の入力の料金を下げる
+        model=BedrockModel(model_id=MODEL_ID, max_tokens=MAX_TOKENS, cache_config=CacheConfig(strategy="auto")),
         system_prompt=SYSTEM_PROMPT,
-        tools=[current_time, web_search, rss, clear_memory, aws_docs_client],
+        tools=[web_search, aws_whats_new, clear_memory, aws_docs_client],
+        # 既定の callback_handler は回答の本文を標準出力へ書き、Runtime のログに残る。応答は stream_async で返すので要らない
+        callback_handler=None,
     )
 
     if session_id:
@@ -135,7 +180,7 @@ async def invoke_agent(payload, context):
 
     agent = _get_or_create_agent(session_id)
 
-    async for event in agent.stream_async(prompt):
+    async for event in agent.stream_async(f"{_now_context()}\n{prompt}"):
         yield event
 
 

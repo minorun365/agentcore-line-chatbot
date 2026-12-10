@@ -31,13 +31,14 @@ line_config = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
 
 agentcore_client = boto3.client("bedrock-agentcore", region_name="us-east-1")
 
+# キーはエージェントのツール名。AWS Knowledge MCP Server のツールは aws___ が頭に付く
 TOOL_STATUS_MAP = {
-    "current_time": "現在時刻を確認しています...",
     "web_search": "ウェブ検索しています...",
-    "search_documentation": "AWSドキュメントを検索しています...",
-    "read_documentation": "AWSドキュメントを読んでいます...",
-    "recommend": "関連ドキュメントを探しています...",
-    "rss": "AWS What's New RSSを取得しています...",
+    "aws_whats_new": "AWSの最新アップデートを確認しています...",
+    "aws___search_documentation": "AWSドキュメントを検索しています...",
+    "aws___read_documentation": "AWSドキュメントを読んでいます...",
+    "aws___get_regional_availability": "AWSのリージョン対応状況を調べています...",
+    "aws___list_regions": "AWSのリージョン一覧を確認しています...",
     "clear_memory": "会話の記憶をクリアしました！",
 }
 
@@ -116,7 +117,6 @@ def process_sse_stream(reply_to: str, response) -> None:
             if not line:
                 continue
             line_str = line.decode("utf-8")
-            logger.info(f"SSE line: {line_str[:200]}")
 
             if not line_str.startswith("data: "):
                 continue
@@ -128,7 +128,7 @@ def process_sse_stream(reply_to: str, response) -> None:
             try:
                 event = json.loads(data_str)
             except json.JSONDecodeError:
-                logger.warning(f"Failed to parse SSE data: {data_str[:200]}")
+                logger.warning(f"Failed to parse SSE data ({len(data_str)} chars)")
                 continue
 
             # パターンB（文字列）は無視: パターンAに同じ情報が含まれている
@@ -159,6 +159,7 @@ def process_sse_stream(reply_to: str, response) -> None:
                     # ツール前のテキストは途中応答なので捨てる
                     text_buffer = ""
                     tool_name = tool_use.get("name", "unknown")
+                    logger.info(f"Tool: {tool_name}")
                     status_text = next(
                         (msg for key, msg in TOOL_STATUS_MAP.items() if key in tool_name),
                         f"{tool_name} を実行しています...",
@@ -212,7 +213,7 @@ def _strip_bot_mention(message: TextMessageContent) -> str:
 
 def handler(event, context):
     """Lambda handler - API Gatewayから非同期で呼び出される"""
-    logger.info(f"Received event: {json.dumps(event)}")
+    # 友だちの会話の本文はログに残さない（グループではメンションの無い発言も届く）
 
     body_str = event.get("body", "")
     signature = event.get("signature", "")
@@ -250,7 +251,7 @@ def handler(event, context):
 
         # メッセージテキストからBot宛メンション文字列を除去
         user_message = _strip_bot_mention(message) if is_group_chat else message.text
-        logger.info(f"User {source.user_id} (reply_to={reply_to}): {user_message}")
+        logger.info(f"User {source.user_id} (reply_to={reply_to}): {len(user_message or '')} chars")
 
         if not user_message:
             continue

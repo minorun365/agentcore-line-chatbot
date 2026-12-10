@@ -3,7 +3,7 @@
 ## 概要
 
 LINE Messaging API と Amazon Bedrock AgentCore で動く汎用 AI チャットボットである。
-Strands Agents フレームワークを使い、ウェブ検索、AWS ドキュメント検索、RSS フィード取得のツールを備えた対話型アシスタントとして動作する。
+Strands Agents フレームワークを使い、ウェブ検索、AWS ドキュメント検索、AWS What's New の取得のツールを備えた対話型アシスタントとして動作する。
 
 ## アーキテクチャ
 
@@ -22,11 +22,11 @@ Lambda (Python 3.13, ARM64)
   │  3. AgentCore Runtime をストリーミング呼び出し
   │  4. SSE → LINE Push Message 変換
   ▼
-AgentCore Runtime (Docker コンテナ)
+AgentCore Runtime (コードの zip)
   │  Strands Agent + BedrockModel
-  │  ツール: current_time, web_search, rss, AWS Knowledge MCP
+  │  ツール: web_search, aws_whats_new, clear_memory, AWS Knowledge MCP
   ▼
-Bedrock LLM (Claude Sonnet 4.5)
+Bedrock LLM (Claude Sonnet 5.5)
 ```
 
 ## コンポーネント詳細
@@ -64,13 +64,14 @@ LINE と AgentCore の橋渡しをする。LINE 固有の処理を担当し、Ag
 
 ### 3. AgentCore Runtime（Strands Agent）
 
-LINE に依存しない汎用 AI エージェントで、Docker コンテナとして AgentCore 上で動作する。
+LINE に依存しない汎用 AI エージェントで、コードの zip として AgentCore 上で動作する。
 
 ファイル: `agent/agent.py`
 
 主な責務:
 - Bedrock の LLM を使った対話
-- ウェブ検索、AWS ドキュメント検索、RSS、時刻取得、記憶クリアの各ツールの実行
+- ウェブ検索、AWS ドキュメント検索、AWS What's New の取得、記憶クリアの各ツールの実行
+- ユーザーの発言の頭に現在の日本時間を付けて渡す
 - 会話履歴を保持するセッション管理
 - SSE ストリーミングでのレスポンス返却
 
@@ -78,16 +79,20 @@ LINE に依存しない汎用 AI エージェントで、Docker コンテナと�
 
 | 変数 | 用途 |
 |------|------|
-| TAVILY_API_KEY | Tavily Search API キー |
+| MODEL_ID | 使うモデル（`global.anthropic.claude-sonnet-5-5`） |
+| BRAVE_WORKLOAD | Brave のキーを AgentCore Identity から読むワークロード ID |
 | AGENT_OBSERVABILITY_ENABLED | OTEL トレースの有効化 |
+| OTEL_SEMCONV_STABILITY_OPT_IN | 空の許可リストで Strands のトレースから会話の本文を伏せる |
+| OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT | false で Bedrock 呼び出しの本文をログに書かせない（ADOT の既定は true） |
 
 ### 4. IaC（AWS CDK）
 
 ファイル: `lib/agentcore-line-chatbot-stack.ts`
 
 リソース:
-- `agentcore.Runtime`: Docker イメージを自動ビルドする AgentCore Runtime
-- `lambda.Function`: Python バンドリングを行う Webhook Handler
+- `agentcore.Runtime`（`aws-cdk-lib/aws-bedrockagentcore`）: uv でまとめたコードの zip を載せる AgentCore Runtime
+- `lambda.Function`: uv で依存をまとめる Webhook Handler
+- `logs.LogRetention`: Lambda と Runtime のログを1か月で消す
 - `apigateway.RestApi`: VTL と非同期統合を設定した REST API
 - IAM ロール・ポリシー: Bedrock モデル呼び出しと Lambda → AgentCore 呼び出し
 
@@ -95,17 +100,16 @@ LINE に依存しない汎用 AI エージェントで、Docker コンテナと�
 
 | ツール | 種類 | 用途 |
 |--------|------|------|
-| current_time | Strands 組み込み | 現在の UTC 時刻を取得 |
-| web_search | カスタム（urllib） | Tavily API でウェブ検索 |
-| rss | Strands 組み込み | AWS What's New などの RSS フィードを取得 |
+| web_search | カスタム（`agent/brave.py`） | Brave Search API でウェブ検索 |
+| aws_whats_new | カスタム（feedparser） | AWS What's New の最新アップデートを取得 |
 | clear_memory | カスタム | 会話の記憶・履歴をクリア |
-| search_documentation | リモート MCP | AWS 公式ドキュメントを検索 |
-| read_documentation | リモート MCP | AWS ドキュメントページを読み取り |
-| recommend | リモート MCP | 関連する AWS ドキュメントを推奨 |
+| aws___search_documentation | リモート MCP | AWS 公式ドキュメントを検索 |
+| aws___read_documentation | リモート MCP | AWS ドキュメントページを読み取り |
+| aws___get_regional_availability | リモート MCP | リージョンごとの提供状況を確認 |
 
 ## LLM モデル
 
-Claude Sonnet 4.5（`us.anthropic.claude-sonnet-4-5-20250929-v1:0`）を使用する。
+Claude Sonnet 5.5（`global.anthropic.claude-sonnet-5-5`）を使用する。`global.` の推論プロファイルは空いているリージョンへ振り分けられる。指示文・ツール定義・会話履歴は Strands の `CacheConfig(strategy="auto")` でプロンプトキャッシュに載せる。
 
 ## セッション管理
 
@@ -149,11 +153,11 @@ AgentCore の SSE には 2 種類のイベントがある。
 # SSO ログイン
 aws sso login --profile sandbox
 
-# フルデプロイ
+# デプロイ
 npx cdk deploy --profile sandbox
 
-# エージェントのみ高速デプロイ
-npx cdk deploy --hotswap --profile sandbox
+# 本番検査
+AWS_PROFILE=sandbox scripts/verify-prod.sh
 ```
 
 CDK エントリーポイントの `bin/agentcore-line-chatbot.ts` が `.env.local` を自動で読み込むため、環境変数を手動で export する必要はない。
@@ -169,8 +173,9 @@ agentcore-line-chatbot/
 │   └── requirements.txt               # line-bot-sdk
 ├── agent/
 │   ├── agent.py                        # Strands Agent（AgentCore Runtime 上で動作）
-│   ├── requirements.txt               # strands-agents, mcp 等
-│   └── Dockerfile                     # uv + Python 3.13 + OpenTelemetry
+│   ├── brave.py                       # Brave Search API（キーは AgentCore Identity）
+│   ├── requirements.in                # 依存の指定（strands-agents, mcp<2 等）
+│   └── requirements.txt               # uv pip compile で版を固定した一覧
 ├── docs/
 │   ├── plan.md                        # 初期実装計画
 │   ├── progress.md                    # 実装進捗

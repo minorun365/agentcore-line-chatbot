@@ -1,23 +1,62 @@
+import { execSync } from "child_process";
 import * as path from "path";
 import * as cdk from "aws-cdk-lib";
 import * as apigateway from "aws-cdk-lib/aws-apigateway";
+import * as agentcore from "aws-cdk-lib/aws-bedrockagentcore";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
-import * as agentcore from "@aws-cdk/aws-bedrock-agentcore-alpha";
+import * as logs from "aws-cdk-lib/aws-logs";
 import { Construct } from "constructs";
+
+// 回答に使うモデル。global. の推論プロファイルは空いているリージョンへ振り分けられる
+const MODEL_ID = "global.anthropic.claude-sonnet-5-5";
+// ログは調べものに使う1か月だけ残す（既定の「無期限」だと友だちの会話の記録が残り続け、保管料もかさむ）
+const LOG_RETENTION = logs.RetentionDays.ONE_MONTH;
+
+/**
+ * Python のコードと依存を、arm64 の Linux 向けに手元の uv でまとめる（Docker 不要）。
+ * AgentCore Runtime と Lambda はどちらも arm64 なので、依存は arm64 Linux 用の配布物を取る。
+ */
+function uvBundling(dir: string): cdk.BundlingOptions {
+  return {
+    image: cdk.DockerImage.fromRegistry("unused"), // local が成功すれば使われない
+    local: {
+      tryBundle(outputDir: string) {
+        execSync(
+          `uv pip install -q --python-platform aarch64-manylinux2014 --python-version 3.13 ` +
+            `--only-binary=:all: --target "${outputDir}" -r "${path.join(dir, "requirements.txt")}"`,
+          { stdio: "inherit" },
+        );
+        execSync(`cp "${dir}"/*.py "${outputDir}"/`, { stdio: "inherit" });
+        execSync(`find "${outputDir}" -name __pycache__ -type d -prune -exec rm -rf {} +`, { stdio: "inherit" });
+        return true;
+      },
+    },
+  };
+}
 
 export class AgentcoreLineChatbotStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
     super(scope, id, props);
 
+    // 鍵が空のままデプロイすると、本番の Lambda の鍵が空で上書きされて応答できなくなる
+    for (const key of ["LINE_CHANNEL_SECRET", "LINE_CHANNEL_ACCESS_TOKEN"]) {
+      if (!process.env[key]) throw new Error(`${key} が空です。.env.local を用意してください`);
+    }
+
     // ========================================
     // AgentCore Runtime
     // ========================================
     const runtime = new agentcore.Runtime(this, "ChatbotAgentRuntime", {
-      runtimeName: "agentcore_line_chatbot",
-      agentRuntimeArtifact: agentcore.AgentRuntimeArtifact.fromAsset(
-        path.join(__dirname, "../agent")
-      ),
+      // 2026-12 にコンテナから zip へ載せ替えた。載せ方は同じ Runtime のまま変えられないため、名前を変えて作り直した
+      runtimeName: "agentcore_line_chatbot_zip",
+      // コンテナではなくコードの zip で載せる（ECR とイメージのビルドが要らない）
+      agentRuntimeArtifact: agentcore.AgentRuntimeArtifact.fromCodeAsset({
+        path: path.join(__dirname, "../agent"),
+        runtime: agentcore.AgentCoreRuntime.PYTHON_3_13,
+        entrypoint: ["opentelemetry-instrument", "agent.py"],
+        bundling: uvBundling(path.join(__dirname, "../agent")),
+      }),
       networkConfiguration:
         agentcore.RuntimeNetworkConfiguration.usingPublicNetwork(),
       environmentVariables: {
@@ -25,6 +64,14 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
         OTEL_PYTHON_DISTRO: "aws_distro",
         OTEL_PYTHON_CONFIGURATOR: "aws_configurator",
         OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf",
+        // Strands の独自メトリクスは呼び出しごとの ID を次元にして増え続けるので送らない。トレースとログは残す
+        OTEL_METRICS_EXPORTER: "none",
+        // Strands の計測は既定で会話の入出力とツールの結果をログへ書く。空の許可リストを渡すと全部を伏せる
+        OTEL_SEMCONV_STABILITY_OPT_IN: "gen_ai_unredacted_attributes=",
+        // ADOT は AgentCore の観測を有効にすると、Bedrock 呼び出しの指示文・発言・回答を gen_ai のログに載せる設定を既定で true にする。
+        // 上の設定では伏せられないので、明示して止める（2026-12-11 に Runtime のログで発言の本文が残るのを確認）
+        OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "false",
+        MODEL_ID,
         // Brave のキーを保管庫から読むためのワークロード ID（README の手順で作る）
         BRAVE_WORKLOAD: "agentcore-line-chatbot",
       },
@@ -70,22 +117,13 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
       architecture: lambda.Architecture.ARM_64,
       handler: "webhook.handler",
       code: lambda.Code.fromAsset(path.join(__dirname, "../lambda"), {
-        bundling: {
-          image: lambda.Runtime.PYTHON_3_13.bundlingImage,
-          platform: "linux/arm64",
-          command: [
-            "bash",
-            "-c",
-            "pip install -r requirements.txt -t /asset-output && cp *.py /asset-output",
-          ],
-        },
+        bundling: uvBundling(path.join(__dirname, "../lambda")),
       }),
       timeout: cdk.Duration.seconds(120),
       memorySize: 256,
       environment: {
-        LINE_CHANNEL_SECRET: process.env.LINE_CHANNEL_SECRET || "",
-        LINE_CHANNEL_ACCESS_TOKEN:
-          process.env.LINE_CHANNEL_ACCESS_TOKEN || "",
+        LINE_CHANNEL_SECRET: process.env.LINE_CHANNEL_SECRET!,
+        LINE_CHANNEL_ACCESS_TOKEN: process.env.LINE_CHANNEL_ACCESS_TOKEN!,
         AGENTCORE_RUNTIME_ARN: runtime.agentRuntimeArn,
         // 障害対応中の案内文。入れるとエージェントを呼ばずにこの文面だけを返す
         MAINTENANCE_MESSAGE: process.env.MAINTENANCE_MESSAGE || "",
@@ -94,6 +132,16 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
 
     // Lambda → AgentCore 呼び出し権限
     runtime.grantInvokeRuntime(webhookFn);
+
+    // どちらのロググループもサービスが自動で作るので、保持期間だけを後から設定する（既にあっても上書きできる）
+    new logs.LogRetention(this, "WebhookLogRetention", {
+      logGroupName: `/aws/lambda/${webhookFn.functionName}`,
+      retention: LOG_RETENTION,
+    });
+    new logs.LogRetention(this, "RuntimeLogRetention", {
+      logGroupName: `/aws/bedrock-agentcore/runtimes/${runtime.agentRuntimeId}-DEFAULT`,
+      retention: LOG_RETENTION,
+    });
 
     // ========================================
     // API Gateway (REST API - 非同期 Lambda 呼び出し)

@@ -1,6 +1,7 @@
 botocore
 bedrock-agentcore
 strands-agents[otel]
-strands-agents-tools[rss]
 aws-opentelemetry-distro
+feedparser
+# mcp 2.x は 2026-10-03 にコンテナが起動しなくなった。bedrock-agentcore の strands 連携も mcp<2 を求めている
 mcp<2

@@ -1,1 +1,1 @@
-line-bot-sdk==3.22.0
+line-bot-sdk==3.28.0
