@@ -1,0 +1,10 @@
+node_modules/
+cdk.out/
+build/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+tmp/
+__pycache__/

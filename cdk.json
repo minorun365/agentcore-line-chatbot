@@ -1,0 +1,10 @@
+{
+  "app": "npx tsx --env-file-if-exists=.env infra/bin/app.ts",
+  "output": "cdk.out",
+  "context": {
+    "@aws-cdk/core:validateAgainstDefaultRules": true,
+    "cdkd": {
+      "statePrefix": "agentcore-line-chatbot"
+    }
+  }
+}

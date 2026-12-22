@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Claude Code から家族の LINE グループへ質問し、返事を読む。
+
+  line-ask "質問の文"            グループへ投稿し、質問IDを出す
+  line-ask replies <ID>          質問のあとに家族が書いた発言を出す
+  line-ask wait <ID> [分]        家族の発言が1件以上つくまで1分おきに見る（既定120分）。ついたら出して終わる
+  line-ask close <ID>            質問を片付ける（エージェントの「答え待ち」から外す）
+  line-ask list                  答え待ちの質問の一覧
+
+AWS の窓口（Lambda）を呼ぶだけ。鍵は line-say と同じ ~/.config/agentcore-line-chatbot/aws-credentials。
+質問の文は一字一句そのまま投稿される（AI を通さない）。
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+CONF = os.path.expanduser("~/.config/agentcore-line-chatbot")
+FUNCTION = "agentcore-line-chatbot-asks"
+REGION = "ap-northeast-1"
+
+
+def call(payload: dict) -> dict:
+    env = {**os.environ, "AWS_SHARED_CREDENTIALS_FILE": f"{CONF}/aws-credentials",
+           "AWS_PROFILE": "line-say", "AWS_REGION": REGION}
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        env.pop(name, None)  # 呼び出し元のセッションの鍵を引き継がない
+    with tempfile.NamedTemporaryFile() as out:
+        proc = subprocess.run(
+            ["aws", "lambda", "invoke", "--function-name", FUNCTION, "--cli-binary-format", "raw-in-base64-out",
+             "--payload", json.dumps(payload), out.name],
+            capture_output=True, text=True, env=env, timeout=60)
+        if proc.returncode != 0:
+            raise SystemExit(f"呼び出しに失敗しました: {proc.stderr.strip()[-400:]}")
+        result = json.loads(out.read() or b"{}")
+    if not result.get("ok"):
+        raise SystemExit(f"失敗しました: {result.get('error') or result}")
+    return result
+
+
+def show_replies(result: dict) -> int:
+    ask = result["ask"]
+    print(f"質問 {ask['id']}（{ask['at']}）: {ask['text']}")
+    if not result["replies"]:
+        print("まだ返事はありません。")
+        return 0
+    for r in result["replies"]:
+        print(f"  {r['at']} {r['who']}: {r['text']}")
+    return len(result["replies"])
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if not args:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    cmd = args[0]
+    if cmd == "list":
+        asks = call({"action": "list", "all": "--all" in args})["asks"]
+        for a in asks:
+            print(f"[{'待' if a['status'] == 'open' else '済'}] {a['id']}  {a['at']}  {a['text'][:60]}")
+        if not asks:
+            print("答え待ちの質問はありません。")
+        return 0
+    if cmd in ("replies", "close") and len(args) == 2:
+        if cmd == "close":
+            print(f"片付けました: {call({'action': 'close', 'id': args[1]})['closed']['id']}")
+            return 0
+        show_replies(call({"action": "replies", "id": args[1]}))
+        return 0
+    if cmd == "wait" and len(args) in (2, 3):
+        deadline = time.time() + int(args[2] if len(args) == 3 else 120) * 60
+        while True:
+            result = call({"action": "replies", "id": args[1]})
+            if result["replies"] or time.time() >= deadline:
+                return 0 if show_replies(result) else 3  # 3 = 待ちきって返事なし
+            time.sleep(60)
+    text = " ".join(args).strip()
+    result = call({"action": "ask", "text": text})
+    print(f"LINE グループへ質問しました（質問ID {result['id']}・{result['chars']}字）")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
