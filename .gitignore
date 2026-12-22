@@ -1,0 +1,19 @@
+# CDK
+cdk.out/
+dist/
+
+# Node
+node_modules/
+
+# Environment variables
+.env.local
+
+# OS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+
+# Python
+__pycache__/
