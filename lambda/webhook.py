@@ -1,3 +1,5 @@
+import datetime
+import hashlib
 import json
 import logging
 import os
@@ -30,10 +32,17 @@ AGENT_BUILD = os.environ.get("AGENT_BUILD", "")
 # 応答メッセージ（通数に数えない）で返せる時間の目安。応答トークンは受信から約1分で切れるので、余裕を見て50秒にする
 REPLY_WINDOW_MS = 50_000
 
+USAGE_TABLE = os.environ["USAGE_TABLE"]
+DAILY_LIMIT_PER_USER = int(os.environ["DAILY_LIMIT_PER_USER"])
+DAILY_LIMIT_ALL = int(os.environ["DAILY_LIMIT_ALL"])
+LIMIT_MESSAGE = "今日お答えできる回数の上限になりました。また明日話しかけてください。"
+JST = datetime.timezone(datetime.timedelta(hours=9))
+
 parser = WebhookParser(LINE_CHANNEL_SECRET)
 line_config = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
 
 agentcore_client = boto3.client("bedrock-agentcore", region_name="us-east-1")
+dynamodb = boto3.client("dynamodb")
 
 # キーはエージェントのツール名。AWS Knowledge MCP Server のツールは aws___ が頭に付く
 TOOL_STATUS_MAP = {
@@ -45,6 +54,30 @@ TOOL_STATUS_MAP = {
     "aws___list_regions": "AWSのリージョン一覧を確認しています...",
     "clear_memory": "会話の記憶をクリアしました！",
 }
+
+
+def _count_up(key: str) -> int:
+    """回数を1つ増やし、増やしたあとの値を返す（行は3日で消える）"""
+    response = dynamodb.update_item(
+        TableName=USAGE_TABLE,
+        Key={"pk": {"S": key}},
+        UpdateExpression="ADD used :one SET expires = if_not_exists(expires, :expires)",
+        ExpressionAttributeValues={
+            ":one": {"N": "1"},
+            ":expires": {"N": str(int(time.time()) + 3 * 24 * 3600)},
+        },
+        ReturnValues="UPDATED_NEW",
+    )
+    return int(response["Attributes"]["used"]["N"])
+
+
+def take_turn(who: str) -> bool:
+    """今日もう1回エージェントを呼んでよいか。1人の分を先に数え、超えた人の分は全体の回数に入れない"""
+    day = datetime.datetime.now(JST).strftime("%Y-%m-%d")
+    who_hash = hashlib.sha256(who.encode()).hexdigest()[:16]
+    if _count_up(f"{day}#{who_hash}") > DAILY_LIMIT_PER_USER:
+        return False
+    return _count_up(f"{day}#all") <= DAILY_LIMIT_ALL
 
 
 def show_loading(user_id: str) -> None:
@@ -277,6 +310,12 @@ def handler(event, context):
 
         if MAINTENANCE_MESSAGE:
             send_reply_or_push(line_event.reply_token, None, reply_to, MAINTENANCE_MESSAGE)
+            continue
+
+        # 数えられないときは例外で止まり、エージェントは呼ばない（費用の天井を外さないため）
+        if not take_turn(getattr(source, "user_id", None) or reply_to):
+            logger.warning(f"Daily limit reached (chat_type={source.type})")
+            send_reply_or_push(line_event.reply_token, None, reply_to, LIMIT_MESSAGE)
             continue
 
         # ローディング表示（1対1チャットのみ、通数節約のためテキスト送信はしない）

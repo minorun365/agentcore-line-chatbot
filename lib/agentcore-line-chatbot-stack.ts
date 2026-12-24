@@ -3,6 +3,7 @@ import * as path from "path";
 import * as cdk from "aws-cdk-lib";
 import * as apigateway from "aws-cdk-lib/aws-apigateway";
 import * as agentcore from "aws-cdk-lib/aws-bedrockagentcore";
+import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
@@ -10,6 +11,9 @@ import { Construct } from "constructs";
 
 // 回答に使うモデル。global. の推論プロファイルは空いているリージョンへ振り分けられる
 const MODEL_ID = "global.anthropic.claude-sonnet-5-5";
+// 1日にエージェントを呼べる回数（日本時間の0時に戻る）。友だち追加は誰でもできるので、モデルの費用に天井を置く
+const DAILY_LIMIT_PER_USER = "50";
+const DAILY_LIMIT_ALL = "200";
 // ログは調べものに使う1か月だけ残す（既定の「無期限」だと友だちの会話の記録が残り続け、保管料もかさむ）
 const LOG_RETENTION = logs.RetentionDays.ONE_MONTH;
 
@@ -99,7 +103,8 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
       resources: [`arn:${this.partition}:secretsmanager:${this.region}:${this.account}:secret:bedrock-agentcore-identity!default/apikey/brave-*`],
     }));
 
-    // Bedrock モデル呼び出し権限
+    // Bedrock モデル呼び出し権限（MODEL_ID のモデルだけ）
+    const foundationModel = MODEL_ID.replace(/^global\./, "");
     runtime.addToRolePolicy(
       new iam.PolicyStatement({
         actions: [
@@ -107,8 +112,8 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
           "bedrock:InvokeModelWithResponseStream",
         ],
         resources: [
-          "arn:aws:bedrock:*::foundation-model/*",
-          "arn:aws:bedrock:*:*:inference-profile/*",
+          `arn:${this.partition}:bedrock:*::foundation-model/${foundationModel}`,
+          `arn:${this.partition}:bedrock:*:${this.account}:inference-profile/${MODEL_ID}`,
         ],
       })
     );
@@ -116,6 +121,14 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
     // ========================================
     // Lambda (Webhook Handler + SSE Bridge)
     // ========================================
+    // 1日の回数を数える表。行は3日で消える
+    const usageTable = new dynamodb.Table(this, "UsageTable", {
+      partitionKey: { name: "pk", type: dynamodb.AttributeType.STRING },
+      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      timeToLiveAttribute: "expires",
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+
     const webhookFn = new lambda.Function(this, "WebhookFunction", {
       runtime: lambda.Runtime.PYTHON_3_13,
       architecture: lambda.Architecture.ARM_64,
@@ -125,7 +138,12 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
       }),
       timeout: cdk.Duration.seconds(120),
       memorySize: 256,
+      // 署名の無い要求を大量に送られても、同時に動く数をここで止める
+      reservedConcurrentExecutions: 10,
       environment: {
+        USAGE_TABLE: usageTable.tableName,
+        DAILY_LIMIT_PER_USER,
+        DAILY_LIMIT_ALL,
         LINE_CHANNEL_SECRET: process.env.LINE_CHANNEL_SECRET!,
         LINE_CHANNEL_ACCESS_TOKEN: process.env.LINE_CHANNEL_ACCESS_TOKEN!,
         AGENTCORE_RUNTIME_ARN: runtime.agentRuntimeArn,
@@ -137,6 +155,7 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
 
     // Lambda → AgentCore 呼び出し権限
     runtime.grantInvokeRuntime(webhookFn);
+    usageTable.grant(webhookFn, "dynamodb:UpdateItem");
 
     // どちらのロググループもサービスが自動で作るので、保持期間だけを後から設定する（既にあっても上書きできる）
     new logs.LogRetention(this, "WebhookLogRetention", {
@@ -154,6 +173,7 @@ export class AgentcoreLineChatbotStack extends cdk.Stack {
     const api = new apigateway.RestApi(this, "WebhookApi", {
       restApiName: "agentcore-line-chatbot-webhook",
       description: "LINE Webhook endpoint for AgentCore LINE Chatbot",
+      deployOptions: { throttlingRateLimit: 20, throttlingBurstLimit: 40 },
     });
 
     // API Gateway → Lambda 非同期呼び出し用ロール
